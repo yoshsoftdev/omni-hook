@@ -6,40 +6,83 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
+	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/recover"
+	"github.com/gofiber/fiber/v2/middleware/requestid"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/config"
+	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/handler"
+	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/idempotency"
+	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/metrics"
+	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/processor"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/publisher"
-	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/router"
-	sharednats "github.com/omnichannel/omni-chan-v2/shared/nats"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	cfg, err := config.Load()
 	if err != nil {
 		panic(err)
 	}
 
-	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	}))
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	nc, err := sharednats.Connect(cfg.NATS.URL)
+	nc, err := publisher.Connect(cfg.NATS.URL)
 	if err != nil {
 		log.Error("nats connect failed", "error", err)
 		os.Exit(1)
 	}
 	defer nc.Close()
 
-	pub, err := sharednats.NewPublisher(nc, cfg.NATS, log)
+	pub, err := publisher.New(nc, cfg.NATS, log)
 	if err != nil {
 		log.Error("nats publisher init failed", "error", err)
 		os.Exit(1)
 	}
 
-	pubService := publisher.New(pub, log)
-	app := router.New(cfg, pubService, log)
+	var store idempotency.Store
+	if cfg.Redis.URL != "" {
+		opt, err := redis.ParseURL(cfg.Redis.URL)
+		if err != nil {
+			log.Error("redis url parse failed", "error", err)
+			os.Exit(1)
+		}
+		rdb := redis.NewClient(opt)
+		if err := rdb.Ping(ctx).Err(); err != nil {
+			log.Warn("redis unavailable, using in-memory idempotency", "error", err)
+			store = idempotency.NewMemoryStore()
+		} else {
+			store = idempotency.NewRedisStore(rdb)
+		}
+	} else {
+		store = idempotency.NewMemoryStore()
+	}
+
+	m := metrics.New()
+	proc := processor.New(store, pub, m, cfg.Redis.IdempotencyTTL, log)
+	metaHandler := handler.NewMetaHandler(cfg.Meta.VerifyToken, cfg.Meta.AppSecret, proc, m, log)
+
+	app := fiber.New(fiber.Config{
+		AppName:      cfg.App.AppName,
+		ReadTimeout:  cfg.HTTP.ReadTimeout,
+		WriteTimeout: cfg.HTTP.WriteTimeout,
+	})
+	app.Use(recover.New())
+	app.Use(requestid.New())
+
+	api := app.Group("/api/v1")
+	webhooks := api.Group("/webhooks")
+	webhooks.Get("/meta", metaHandler.Verify)
+	webhooks.Post("/meta", metaHandler.Receive)
+	api.Get("/metrics", metaHandler.Metrics)
+	api.Get("/health", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok", "service": "webhook-service"})
+	})
 
 	go func() {
 		log.Info("webhook service starting", "addr", cfg.HTTP.Addr())
@@ -49,10 +92,5 @@ func main() {
 	}()
 
 	<-ctx.Done()
-	log.Info("shutting down webhook service")
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = shutdownCtx
 	_ = app.Shutdown()
 }

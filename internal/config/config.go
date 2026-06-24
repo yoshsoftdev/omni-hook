@@ -1,65 +1,77 @@
 package config
 
 import (
+	"fmt"
 	"os"
-	"strings"
+	"strconv"
+	"time"
 
-	sharedconfig "github.com/omnichannel/omni-chan-v2/shared/config"
 	"github.com/joho/godotenv"
+	sharedconfig "github.com/omnichannel/omni-chan-v2/shared/config"
 )
 
 type Config struct {
-	Base     sharedconfig.Base
+	App      sharedconfig.Base
 	HTTP     sharedconfig.HTTP
 	NATS     sharedconfig.NATS
 	Meta     MetaConfig
-	Telegram TelegramConfig
+	Redis    RedisConfig
 }
 
 type MetaConfig struct {
-	AppSecret            string
-	VerifyToken          string
-	SkipSignatureVerify  bool
-	RawWebhookOnly       bool
+	AppSecret   string
+	VerifyToken string
 }
 
-type TelegramConfig struct {
-	SecretToken string
+type RedisConfig struct {
+	URL            string
+	IdempotencyTTL time.Duration
 }
 
 func Load() (*Config, error) {
 	_ = godotenv.Load()
 	cfg := &Config{
-		Base: sharedconfig.LoadBase(),
+		App: sharedconfig.LoadBase(),
 		HTTP: sharedconfig.LoadHTTP(8081),
 		NATS: sharedconfig.LoadNATS(),
 		Meta: MetaConfig{
-			AppSecret:           strings.TrimSpace(os.Getenv("META_APP_SECRET")),
-			VerifyToken:         strings.TrimSpace(os.Getenv("META_VERIFY_TOKEN")),
-			SkipSignatureVerify: envBool("META_SKIP_SIGNATURE_VERIFY", false),
-			RawWebhookOnly:      envBool("META_RAW_WEBHOOK_ONLY", false),
+			AppSecret:   os.Getenv("META_APP_SECRET"),
+			VerifyToken: getEnv("META_VERIFY_TOKEN", "dev-meta-verify-token"),
 		},
-		Telegram: TelegramConfig{
-			SecretToken: os.Getenv("TELEGRAM_WEBHOOK_SECRET"),
+		Redis: RedisConfig{
+			URL:            getEnv("REDIS_URL", "redis://localhost:6379/1"),
+			IdempotencyTTL: getEnvDuration("IDEMPOTENCY_TTL", 24*time.Hour),
 		},
 	}
-	if cfg.Meta.VerifyToken == "" && cfg.Base.AppEnv == "development" {
-		cfg.Meta.VerifyToken = "dev-meta-verify-token"
-	}
-	if cfg.NATS.InternalToken == "" && cfg.Base.AppEnv == "development" {
-		cfg.NATS.InternalToken = "dev-internal-token"
+	if cfg.Meta.AppSecret == "" && cfg.App.AppEnv == "production" {
+		return nil, fmt.Errorf("META_APP_SECRET is required in production")
 	}
 	return cfg, nil
 }
 
-func envBool(key string, fallback bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
-	switch raw {
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
-	default:
-		return fallback
+func getEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
 	}
+	return fallback
+}
+
+func getEnvDuration(key string, fallback time.Duration) time.Duration {
+	if v := os.Getenv(key); v != "" {
+		d, err := time.ParseDuration(v)
+		if err == nil {
+			return d
+		}
+	}
+	return fallback
+}
+
+func getEnvInt(key string, fallback int) int {
+	if v := os.Getenv(key); v != "" {
+		n, err := strconv.Atoi(v)
+		if err == nil {
+			return n
+		}
+	}
+	return fallback
 }
