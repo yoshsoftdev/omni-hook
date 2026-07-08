@@ -16,6 +16,7 @@ type Config struct {
 	NATS     sharedconfig.NATS
 	Meta     MetaConfig
 	Redis    RedisConfig
+	Debug    DebugConfig
 }
 
 type MetaConfig struct {
@@ -26,6 +27,10 @@ type MetaConfig struct {
 type RedisConfig struct {
 	URL            string
 	IdempotencyTTL time.Duration
+}
+
+type DebugConfig struct {
+	Enabled bool
 }
 
 func Load() (*Config, error) {
@@ -41,6 +46,9 @@ func Load() (*Config, error) {
 		Redis: RedisConfig{
 			URL:            getEnv("REDIS_URL", "redis://localhost:6379/1"),
 			IdempotencyTTL: getEnvDuration("IDEMPOTENCY_TTL", 24*time.Hour),
+		},
+		Debug: DebugConfig{
+			Enabled: getEnvBool("DEBUG_MODE", false),
 		},
 	}
 	if cfg.Meta.AppSecret == "" && cfg.App.AppEnv == "production" {
@@ -71,6 +79,16 @@ func getEnvInt(key string, fallback int) int {
 		n, err := strconv.Atoi(v)
 		if err == nil {
 			return n
+		}
+	}
+	return fallback
+}
+
+func getEnvBool(key string, fallback bool) bool {
+	if v := os.Getenv(key); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err == nil {
+			return b
 		}
 	}
 	return fallback

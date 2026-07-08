@@ -93,6 +93,7 @@ type messagePayload struct {
 	WABAID          string          `json:"waba_id"`
 	PhoneNumberID   string          `json:"phone_number_id"`
 	WAMID           string          `json:"wamid"`
+	ReplyToWAMID    string          `json:"reply_to_wamid,omitempty"`
 	MessageType     string          `json:"message_type"`
 	From            string          `json:"from"`
 	ContactWAID     string          `json:"contact_wa_id,omitempty"`
@@ -159,6 +160,10 @@ func parseInboundMessages(wabaID string, raw json.RawMessage) ([]sharedevents.Ca
 			ID        string `json:"id"`
 			Type      string `json:"type"`
 			Timestamp string `json:"timestamp"`
+			Context   struct {
+				ID        string `json:"id"`
+				MessageID string `json:"message_id"`
+			} `json:"context"`
 		}
 		if err := json.Unmarshal(msgRaw, &msg); err != nil {
 			continue
@@ -171,10 +176,15 @@ func parseInboundMessages(wabaID string, raw json.RawMessage) ([]sharedevents.Ca
 			waID = msg.From
 		}
 		occurredAt := parseTimestamp(msg.Timestamp)
+		replyTo := strings.TrimSpace(msg.Context.MessageID)
+		if replyTo == "" {
+			replyTo = strings.TrimSpace(msg.Context.ID)
+		}
 		payload, _ := json.Marshal(messagePayload{
 			WABAID:        wabaID,
 			PhoneNumberID: value.Metadata.PhoneNumberID,
 			WAMID:         msg.ID,
+			ReplyToWAMID:  replyTo,
 			MessageType:   msg.Type,
 			From:          msg.From,
 			ContactWAID:   waID,
@@ -291,6 +301,8 @@ func statusEventType(status string) string {
 		return sharedevents.TypeMessageStatusRead
 	case "failed":
 		return sharedevents.TypeMessageStatusFailed
+	case "deleted":
+		return sharedevents.TypeMessageDeleted
 	default:
 		return ""
 	}
@@ -322,7 +334,7 @@ func IdempotencyKey(ev sharedevents.CanonicalEvent) string {
 	case sharedevents.TypeMessageReceived:
 		return fmt.Sprintf("meta:message:%s", ev.Metadata["wamid"])
 	case sharedevents.TypeMessageStatusSent, sharedevents.TypeMessageStatusDelivered,
-		sharedevents.TypeMessageStatusRead, sharedevents.TypeMessageStatusFailed:
+		sharedevents.TypeMessageStatusRead, sharedevents.TypeMessageStatusFailed, sharedevents.TypeMessageDeleted:
 		return fmt.Sprintf("meta:status:%s:%s", ev.Metadata["wamid"], ev.Metadata["status"])
 	case sharedevents.TypeTemplateUpdated:
 		return fmt.Sprintf("meta:template:%s:%d", ev.Metadata["template_id"], ev.OccurredAt.Unix())
@@ -339,7 +351,7 @@ func DLQCategory(eventType string) string {
 	case sharedevents.TypeMessageReceived:
 		return "message"
 	case sharedevents.TypeMessageStatusSent, sharedevents.TypeMessageStatusDelivered,
-		sharedevents.TypeMessageStatusRead, sharedevents.TypeMessageStatusFailed:
+		sharedevents.TypeMessageStatusRead, sharedevents.TypeMessageStatusFailed, sharedevents.TypeMessageDeleted:
 		return "status"
 	case sharedevents.TypeTemplateUpdated:
 		return "template"

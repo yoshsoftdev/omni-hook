@@ -65,7 +65,7 @@ func main() {
 
 	m := metrics.New()
 	proc := processor.New(store, pub, m, cfg.Redis.IdempotencyTTL, log)
-	metaHandler := handler.NewMetaHandler(cfg.Meta.VerifyToken, cfg.Meta.AppSecret, proc, m, log)
+	metaHandler := handler.NewMetaHandler(cfg.Meta.VerifyToken, cfg.Meta.AppSecret, cfg.Debug.Enabled, proc, m, log)
 
 	app := fiber.New(fiber.Config{
 		AppName:      cfg.App.AppName,

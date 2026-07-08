@@ -30,7 +30,7 @@ func (n *noopPub) PublishDLQ(context.Context, string, string, []byte, *sharedeve
 
 func TestVerifyChallenge(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	h := handler.NewMetaHandler("token", "secret", nil, metrics.New(), log)
+	h := handler.NewMetaHandler("token", "secret", false, nil, metrics.New(), log)
 	app := fiber.New()
 	app.Get("/webhooks/meta", h.Verify)
 
@@ -48,7 +48,7 @@ func TestVerifyChallenge(t *testing.T) {
 func TestInvalidSignature(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	proc := processor.New(idempotency.NewMemoryStore(), &noopPub{}, metrics.New(), time.Hour, log)
-	h := handler.NewMetaHandler("token", "secret", proc, metrics.New(), log)
+	h := handler.NewMetaHandler("token", "secret", false, proc, metrics.New(), log)
 	app := fiber.New()
 	app.Post("/webhooks/meta", h.Receive)
 
@@ -69,7 +69,7 @@ func TestValidSignatureACK(t *testing.T) {
 	sig := sharedvalidation.ComputeMetaSignature(secret, []byte(capturedBody))
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	proc := processor.New(idempotency.NewMemoryStore(), &noopPub{}, metrics.New(), time.Hour, log)
-	h := handler.NewMetaHandler("token", secret, proc, metrics.New(), log)
+	h := handler.NewMetaHandler("token", secret, false, proc, metrics.New(), log)
 	app := fiber.New()
 	app.Post("/webhooks/meta", h.Receive)
 
