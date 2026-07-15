@@ -15,11 +15,17 @@ type Config struct {
 	HTTP     sharedconfig.HTTP
 	NATS     sharedconfig.NATS
 	Meta     MetaConfig
+	Instagram InstagramConfig
 	Redis    RedisConfig
 	Debug    DebugConfig
 }
 
 type MetaConfig struct {
+	AppSecret   string
+	VerifyToken string
+}
+
+type InstagramConfig struct {
 	AppSecret   string
 	VerifyToken string
 }
@@ -42,6 +48,10 @@ func Load() (*Config, error) {
 		Meta: MetaConfig{
 			AppSecret:   os.Getenv("META_APP_SECRET"),
 			VerifyToken: getEnv("META_VERIFY_TOKEN", "dev-meta-verify-token"),
+		},
+		Instagram: InstagramConfig{
+			AppSecret:   getEnv("INSTAGRAM_APP_SECRET", os.Getenv("META_APP_SECRET")),
+			VerifyToken: getEnv("INSTAGRAM_VERIFY_TOKEN", getEnv("META_VERIFY_TOKEN", "dev-meta-verify-token")),
 		},
 		Redis: RedisConfig{
 			URL:            getEnv("REDIS_URL", "redis://localhost:6379/1"),

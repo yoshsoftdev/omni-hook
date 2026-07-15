@@ -8,15 +8,16 @@ import (
 	sharedevents "github.com/omnichannel/omni-chan-v2/shared/events"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/idempotency"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/metrics"
+	instagramnormalizer "github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/webhook/instagram/normalizer"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/webhook/meta/normalizer"
 )
 
 type Processor struct {
-	idempotency idempotency.Store
-	publisher   EventPublisher
-	metrics     *metrics.Collector
+	idempotency    idempotency.Store
+	publisher      EventPublisher
+	metrics        *metrics.Collector
 	idempotencyTTL time.Duration
-	log         *slog.Logger
+	log            *slog.Logger
 }
 
 // EventPublisher publishes canonical events and DLQ messages.
@@ -42,10 +43,24 @@ func New(
 }
 
 func (p *Processor) Process(ctx context.Context, body []byte) error {
+	return p.processWith(ctx, body, normalizer.Normalize, normalizer.IdempotencyKey, normalizer.DLQCategory)
+}
+
+func (p *Processor) ProcessInstagram(ctx context.Context, body []byte) error {
+	return p.processWith(ctx, body, instagramnormalizer.Normalize, instagramnormalizer.IdempotencyKey, instagramnormalizer.DLQCategory)
+}
+
+func (p *Processor) processWith(
+	ctx context.Context,
+	body []byte,
+	normalize func([]byte) ([]sharedevents.CanonicalEvent, error),
+	idempotencyKey func(sharedevents.CanonicalEvent) string,
+	dlqCategory func(string) string,
+) error {
 	start := time.Now()
 	p.metrics.IncRequests()
 
-	events, err := normalizer.Normalize(body)
+	events, err := normalize(body)
 	if err != nil {
 		p.log.Warn("normalize failed", "error", err.Error())
 		_ = p.publisher.PublishDLQ(ctx, "message", err.Error(), body, nil)
@@ -55,11 +70,11 @@ func (p *Processor) Process(ctx context.Context, body []byte) error {
 
 	var published int64
 	for _, event := range events {
-		key := normalizer.IdempotencyKey(event)
+		key := idempotencyKey(event)
 		dup, err := p.idempotency.IsDuplicate(ctx, key, p.idempotencyTTL)
 		if err != nil {
 			p.metrics.IncPublishFailures()
-			_ = p.publisher.PublishDLQ(ctx, normalizer.DLQCategory(event.Type), err.Error(), body, &event)
+			_ = p.publisher.PublishDLQ(ctx, dlqCategory(event.Type), err.Error(), body, &event)
 			p.metrics.IncDLQPublished()
 			continue
 		}
@@ -70,12 +85,13 @@ func (p *Processor) Process(ctx context.Context, body []byte) error {
 
 		if err := p.publisher.PublishEvent(ctx, event); err != nil {
 			p.metrics.IncPublishFailures()
-			_ = p.publisher.PublishDLQ(ctx, normalizer.DLQCategory(event.Type), err.Error(), body, &event)
+			_ = p.publisher.PublishDLQ(ctx, dlqCategory(event.Type), err.Error(), body, &event)
 			p.metrics.IncDLQPublished()
 			p.log.Warn("publish failed",
 				"event_id", event.EventID,
 				"event_type", event.Type,
-				"channel_id", event.Metadata["phone_number_id"],
+				"phone_number_id", event.Metadata["phone_number_id"],
+				"ig_user_id", event.Metadata["ig_user_id"],
 				"error", err.Error(),
 			)
 			continue
@@ -86,6 +102,7 @@ func (p *Processor) Process(ctx context.Context, body []byte) error {
 			"event_id", event.EventID,
 			"event_type", event.Type,
 			"phone_number_id", event.Metadata["phone_number_id"],
+			"ig_user_id", event.Metadata["ig_user_id"],
 		)
 	}
 
