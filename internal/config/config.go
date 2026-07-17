@@ -11,13 +11,14 @@ import (
 )
 
 type Config struct {
-	App      sharedconfig.Base
-	HTTP     sharedconfig.HTTP
-	NATS     sharedconfig.NATS
-	Meta     MetaConfig
+	App       sharedconfig.Base
+	HTTP      sharedconfig.HTTP
+	NATS      sharedconfig.NATS
+	Meta      MetaConfig
 	Instagram InstagramConfig
-	Redis    RedisConfig
-	Debug    DebugConfig
+	Media     MediaConfig
+	Redis     RedisConfig
+	Debug     DebugConfig
 }
 
 type MetaConfig struct {
@@ -28,6 +29,11 @@ type MetaConfig struct {
 type InstagramConfig struct {
 	AppSecret   string
 	VerifyToken string
+}
+
+type MediaConfig struct {
+	BackendURL  string
+	TokenSecret string
 }
 
 type RedisConfig struct {
@@ -42,7 +48,7 @@ type DebugConfig struct {
 func Load() (*Config, error) {
 	_ = godotenv.Load()
 	cfg := &Config{
-		App: sharedconfig.LoadBase(),
+		App:  sharedconfig.LoadBase(),
 		HTTP: sharedconfig.LoadHTTP(8081),
 		NATS: sharedconfig.LoadNATS(),
 		Meta: MetaConfig{
@@ -52,6 +58,10 @@ func Load() (*Config, error) {
 		Instagram: InstagramConfig{
 			AppSecret:   getEnv("INSTAGRAM_APP_SECRET", os.Getenv("META_APP_SECRET")),
 			VerifyToken: getEnv("INSTAGRAM_VERIFY_TOKEN", getEnv("META_VERIFY_TOKEN", "dev-meta-verify-token")),
+		},
+		Media: MediaConfig{
+			BackendURL:  getEnv("MEDIA_BACKEND_URL", "http://127.0.0.1:8080"),
+			TokenSecret: getEnv("MEDIA_TOKEN_SECRET", ""),
 		},
 		Redis: RedisConfig{
 			URL:            getEnv("REDIS_URL", "redis://localhost:6379/1"),
@@ -63,6 +73,16 @@ func Load() (*Config, error) {
 	}
 	if cfg.Meta.AppSecret == "" && cfg.App.AppEnv == "production" {
 		return nil, fmt.Errorf("META_APP_SECRET is required in production")
+	}
+	if cfg.Media.TokenSecret == "" {
+		if cfg.App.AppEnv == "development" {
+			cfg.Media.TokenSecret = cfg.NATS.InternalToken
+		} else {
+			return nil, fmt.Errorf("MEDIA_TOKEN_SECRET is required in production")
+		}
+	}
+	if cfg.NATS.InternalToken == "" && cfg.App.AppEnv == "production" {
+		return nil, fmt.Errorf("INTERNAL_SERVICE_TOKEN is required in production")
 	}
 	return cfg, nil
 }

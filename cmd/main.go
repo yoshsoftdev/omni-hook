@@ -67,6 +67,7 @@ func main() {
 	proc := processor.New(store, pub, m, cfg.Redis.IdempotencyTTL, log)
 	metaHandler := handler.NewMetaHandler(cfg.Meta.VerifyToken, cfg.Meta.AppSecret, cfg.Debug.Enabled, proc, m, log)
 	gramInstaHandler := handler.NewGramInstaHandler(cfg.Instagram.VerifyToken, cfg.Instagram.AppSecret, cfg.Debug.Enabled, proc, m, log)
+	mediaHandler := handler.NewMediaHandler(cfg.Media.TokenSecret, cfg.Media.BackendURL, cfg.NATS.InternalToken)
 
 	app := fiber.New(fiber.Config{
 		AppName:      cfg.App.AppName,
@@ -86,6 +87,7 @@ func main() {
 	api.Get("/health", func(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"status": "ok", "service": "webhook-service"})
 	})
+	app.Get("/media/:token", mediaHandler.Serve)
 
 	go func() {
 		log.Info("webhook service starting", "addr", cfg.HTTP.Addr())

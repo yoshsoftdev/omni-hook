@@ -80,3 +80,53 @@ func TestNormalizeInstagramEcho(t *testing.T) {
 		t.Fatalf("ig_user_id = %q", payload.IGUserID)
 	}
 }
+
+func TestNormalizeInstagramReplyAndStoryMention(t *testing.T) {
+	body := `{
+  "object":"instagram",
+  "entry":[{
+    "id":"17841474159701018",
+    "messaging":[{
+      "sender":{"id":"232323232"},
+      "recipient":{"id":"17841474159701018"},
+      "timestamp":1569263646,
+      "message":{
+        "mid":"mid.story.1",
+        "reply_to":{"mid":"mid.parent.1","story":{"id":"story-1","url":"https://cdn/story.jpg"}}
+      }
+    },{
+      "sender":{"id":"232323232"},
+      "recipient":{"id":"17841474159701018"},
+      "timestamp":1569263647,
+      "message":{
+        "mid":"mid.story.2",
+        "attachments":[{"type":"story_mention","payload":{"url":"https://cdn/mention.jpg"}}]
+      }
+    }]
+  }]
+}`
+	events, err := normalizer.Normalize([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected 2 events, got %d", len(events))
+	}
+	var first sharedevents.MetaMessagePayload
+	if err := json.Unmarshal(events[0].Payload, &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.MessageType != "story_reply" {
+		t.Fatalf("first message_type = %q", first.MessageType)
+	}
+	if first.ReplyToWAMID != "mid.parent.1" {
+		t.Fatalf("first reply_to_wamid = %q", first.ReplyToWAMID)
+	}
+	var second sharedevents.MetaMessagePayload
+	if err := json.Unmarshal(events[1].Payload, &second); err != nil {
+		t.Fatal(err)
+	}
+	if second.MessageType != "story_mention" {
+		t.Fatalf("second message_type = %q", second.MessageType)
+	}
+}

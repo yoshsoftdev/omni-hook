@@ -27,10 +27,17 @@ type messagingEvent struct {
 	Recipient struct{ ID string } `json:"recipient"`
 	Timestamp int64               `json:"timestamp"`
 	Message   *struct {
-		MID      string          `json:"mid"`
-		Text     string          `json:"text"`
-		IsEcho   bool            `json:"is_echo"`
-		IsDeleted bool           `json:"is_deleted"`
+		MID       string `json:"mid"`
+		Text      string `json:"text"`
+		IsEcho    bool   `json:"is_echo"`
+		IsDeleted bool   `json:"is_deleted"`
+		ReplyTo   *struct {
+			MID   string `json:"mid"`
+			Story *struct {
+				ID  string `json:"id"`
+				URL string `json:"url"`
+			} `json:"story"`
+		} `json:"reply_to"`
 		Attachments []json.RawMessage `json:"attachments"`
 	} `json:"message"`
 }
@@ -95,11 +102,13 @@ func normalizeMessagingEvent(entryIGUserID string, entryTime int64, raw json.Raw
 		return nil, nil
 	}
 
-	messageType := "text"
-	if strings.TrimSpace(evt.Message.Text) == "" && len(evt.Message.Attachments) > 0 {
-		messageType = "attachment"
-	} else if strings.TrimSpace(evt.Message.Text) != "" {
-		messageType = "text"
+	messageType := inferInstagramMessageType(evt.Message.Text, evt.Message.Attachments)
+	replyToWAMID := ""
+	if evt.Message.ReplyTo != nil {
+		replyToWAMID = strings.TrimSpace(evt.Message.ReplyTo.MID)
+		if strings.EqualFold(messageType, "text") && evt.Message.ReplyTo.Story != nil {
+			messageType = "story_reply"
+		}
 	}
 
 	rawMsg, _ := json.Marshal(evt.Message)
@@ -108,6 +117,7 @@ func normalizeMessagingEvent(entryIGUserID string, entryTime int64, raw json.Raw
 		Platform:    platformInstagram,
 		IGUserID:    igUserID,
 		WAMID:       evt.Message.MID,
+		ReplyToWAMID: replyToWAMID,
 		MessageType: messageType,
 		From:        senderID,
 		To:          recipientID,
@@ -126,6 +136,9 @@ func normalizeMessagingEvent(entryIGUserID string, entryTime int64, raw json.Raw
 	if isEcho {
 		metadata["is_echo"] = "true"
 	}
+	if replyToWAMID != "" {
+		metadata["reply_to_mid"] = replyToWAMID
+	}
 
 	return &sharedevents.CanonicalEvent{
 		EventID:    uuid.NewString(),
@@ -135,6 +148,28 @@ func normalizeMessagingEvent(entryIGUserID string, entryTime int64, raw json.Raw
 		Payload:    payload,
 		Metadata:   metadata,
 	}, nil
+}
+
+func inferInstagramMessageType(text string, attachments []json.RawMessage) string {
+	if strings.TrimSpace(text) != "" {
+		return "text"
+	}
+	if len(attachments) == 0 {
+		return "text"
+	}
+	for _, raw := range attachments {
+		var attachment struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &attachment); err != nil {
+			continue
+		}
+		kind := strings.ToLower(strings.TrimSpace(attachment.Type))
+		if kind != "" {
+			return kind
+		}
+	}
+	return "attachment"
 }
 
 func timeFromUnix(ts int64) time.Time {
