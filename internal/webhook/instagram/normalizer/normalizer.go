@@ -157,6 +157,8 @@ func inferInstagramMessageType(text string, attachments []json.RawMessage) strin
 	if len(attachments) == 0 {
 		return "text"
 	}
+
+	preferred := ""
 	for _, raw := range attachments {
 		var attachment struct {
 			Type string `json:"type"`
@@ -165,9 +167,24 @@ func inferInstagramMessageType(text string, attachments []json.RawMessage) strin
 			continue
 		}
 		kind := strings.ToLower(strings.TrimSpace(attachment.Type))
-		if kind != "" {
-			return kind
+		if kind == "" {
+			continue
 		}
+		switch kind {
+		case "ig_post", "post", "ig_reel", "reel":
+			return kind
+		case "share", "fallback":
+			if preferred == "" {
+				preferred = kind
+			}
+		default:
+			if preferred == "" {
+				preferred = kind
+			}
+		}
+	}
+	if preferred != "" {
+		return preferred
 	}
 	return "attachment"
 }

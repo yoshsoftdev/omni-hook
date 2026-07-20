@@ -130,3 +130,53 @@ func TestNormalizeInstagramReplyAndStoryMention(t *testing.T) {
 		t.Fatalf("second message_type = %q", second.MessageType)
 	}
 }
+
+func TestNormalizeInstagramPostAndReelPreferRichType(t *testing.T) {
+	body := `{
+  "object":"instagram",
+  "entry":[{
+    "id":"17841474159701018",
+    "messaging":[{
+      "sender":{"id":"232323232"},
+      "recipient":{"id":"17841474159701018"},
+      "timestamp":1569263646,
+      "message":{
+        "mid":"mid.share.1",
+        "attachments":[
+          {"type":"share","payload":{"url":"https://lookaside.fbsbx.com/legacy"}},
+          {"type":"ig_post","payload":{"url":"https://www.instagram.com/p/ABC/","title":"Hello"}}
+        ]
+      }
+    },{
+      "sender":{"id":"232323232"},
+      "recipient":{"id":"17841474159701018"},
+      "timestamp":1569263647,
+      "message":{
+        "mid":"mid.reel.1",
+        "attachments":[{"type":"ig_reel","payload":{"url":"https://www.instagram.com/reel/XYZ/","title":"Reel"}}]
+      }
+    }]
+  }]
+}`
+	events, err := normalizer.Normalize([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected 2 events, got %d", len(events))
+	}
+	var first sharedevents.MetaMessagePayload
+	if err := json.Unmarshal(events[0].Payload, &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.MessageType != "ig_post" {
+		t.Fatalf("first message_type = %q", first.MessageType)
+	}
+	var second sharedevents.MetaMessagePayload
+	if err := json.Unmarshal(events[1].Payload, &second); err != nil {
+		t.Fatal(err)
+	}
+	if second.MessageType != "ig_reel" {
+		t.Fatalf("second message_type = %q", second.MessageType)
+	}
+}
