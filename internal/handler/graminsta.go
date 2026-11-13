@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"log/slog"
 
 	"github.com/gofiber/fiber/v2"
@@ -58,6 +59,11 @@ func (h *GramInstaHandler) Receive(c *fiber.Ctx) error {
 		}
 	}
 
-	_ = h.processor.ProcessInstagram(c.Context(), body)
+	if err := h.processor.ProcessInstagram(c.Context(), body); errors.Is(err, processor.ErrPublishUnavailable) {
+		// Event bus is down: do not ACK, so the provider retries later instead of
+		// the message being lost. Malformed payloads still return 200 (sent to DLQ).
+		h.log.Error("webhook not acknowledged: publish unavailable", "error", err.Error())
+		return c.SendStatus(fiber.StatusServiceUnavailable)
+	}
 	return c.SendStatus(fiber.StatusOK)
 }

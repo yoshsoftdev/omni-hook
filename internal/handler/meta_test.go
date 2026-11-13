@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	sharedevents "github.com/omnichannel/omni-chan-v2/shared/events"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/handler"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/idempotency"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/metrics"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/processor"
+	sharedevents "github.com/omnichannel/omni-chan-v2/shared/events"
 	sharedvalidation "github.com/omnichannel/omni-chan-v2/shared/validation"
 )
 
@@ -82,5 +82,50 @@ func TestValidSignatureACK(t *testing.T) {
 	}
 	if resp.StatusCode != fiber.StatusOK {
 		t.Fatalf("status=%d", resp.StatusCode)
+	}
+}
+
+type downPub struct{}
+
+func (downPub) PublishEvent(context.Context, sharedevents.CanonicalEvent) error {
+	return io.ErrUnexpectedEOF
+}
+func (downPub) PublishDLQ(context.Context, string, string, []byte, *sharedevents.CanonicalEvent) error {
+	return io.ErrUnexpectedEOF
+}
+
+func postSigned(t *testing.T, h *handler.MetaHandler, secret string, body []byte) int {
+	t.Helper()
+	app := fiber.New()
+	app.Post("/webhooks/meta", h.Receive)
+	req := httptest.NewRequest("POST", "/webhooks/meta", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Hub-Signature-256", sharedvalidation.ComputeMetaSignature(secret, body))
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode
+}
+
+// When the bus is down Meta must get a non-2xx so it redelivers the webhook.
+func TestReceiveBusDownReturns503(t *testing.T) {
+	secret := "test-secret"
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	proc := processor.New(idempotency.NewMemoryStore(), downPub{}, metrics.New(), time.Hour, log)
+	h := handler.NewMetaHandler("token", secret, false, proc, metrics.New(), log)
+	if got := postSigned(t, h, secret, []byte(capturedBody)); got != fiber.StatusServiceUnavailable {
+		t.Fatalf("status=%d, want 503", got)
+	}
+}
+
+// Malformed payloads are still ACKed (sent to DLQ) to avoid redelivery storms.
+func TestReceiveMalformedStillACKs(t *testing.T) {
+	secret := "test-secret"
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	proc := processor.New(idempotency.NewMemoryStore(), &noopPub{}, metrics.New(), time.Hour, log)
+	h := handler.NewMetaHandler("token", secret, false, proc, metrics.New(), log)
+	if got := postSigned(t, h, secret, []byte("not-json")); got != fiber.StatusOK {
+		t.Fatalf("status=%d, want 200", got)
 	}
 }

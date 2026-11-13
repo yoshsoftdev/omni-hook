@@ -8,8 +8,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	sharedevents "github.com/omnichannel/omni-chan-v2/shared/events"
 	sharedconfig "github.com/omnichannel/omni-chan-v2/shared/config"
+	sharedevents "github.com/omnichannel/omni-chan-v2/shared/events"
+	sharednats "github.com/omnichannel/omni-chan-v2/shared/nats"
 )
 
 type Publisher struct {
@@ -31,22 +32,10 @@ func New(conn *nats.Conn, cfg sharedconfig.NATS, log *slog.Logger) (*Publisher, 
 	return p, nil
 }
 
+// ensureStream creates or reconciles the shared webhook stream (limits, subjects)
+// using the same spec as the backend consumers, so neither side clobbers the other.
 func (p *Publisher) ensureStream() error {
-	_, err := p.js.StreamInfo(p.cfg.StreamName)
-	if err == nil {
-		return nil
-	}
-	_, err = p.js.AddStream(&nats.StreamConfig{
-		Name:      p.cfg.StreamName,
-		Subjects:  []string{"events.>", "meta.>"},
-		Retention: nats.LimitsPolicy,
-		Storage:   nats.FileStorage,
-	})
-	if err != nil {
-		return fmt.Errorf("create stream %s: %w", p.cfg.StreamName, err)
-	}
-	p.log.Info("created jetstream", "stream", p.cfg.StreamName)
-	return nil
+	return sharednats.EnsureStream(p.js, sharednats.WebhookStreamSpec(p.cfg), p.log)
 }
 
 func (p *Publisher) PublishEvent(ctx context.Context, event sharedevents.CanonicalEvent) error {
@@ -55,11 +44,11 @@ func (p *Publisher) PublishEvent(ctx context.Context, event sharedevents.Canonic
 }
 
 type DLQMessage struct {
-	Category string          `json:"category"`
-	Error    string          `json:"error"`
-	RawBody  json.RawMessage `json:"raw_body,omitempty"`
+	Category string                       `json:"category"`
+	Error    string                       `json:"error"`
+	RawBody  json.RawMessage              `json:"raw_body,omitempty"`
 	Event    *sharedevents.CanonicalEvent `json:"event,omitempty"`
-	At       time.Time       `json:"at"`
+	At       time.Time                    `json:"at"`
 }
 
 func (p *Publisher) PublishDLQ(ctx context.Context, category string, errMsg string, raw []byte, event *sharedevents.CanonicalEvent) error {
@@ -90,6 +79,10 @@ func (p *Publisher) publish(ctx context.Context, subject string, event sharedeve
 	msg := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{}}
 	if p.internalToken != "" {
 		msg.Header.Set("X-Internal-Token", p.internalToken)
+	}
+	if event.EventID != "" {
+		// Server-side dedup: a retry of a publish that actually landed is dropped.
+		msg.Header.Set(nats.MsgIdHdr, event.EventID)
 	}
 
 	retries := p.cfg.MaxPublishRetry

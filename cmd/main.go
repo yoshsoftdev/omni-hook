@@ -84,7 +84,8 @@ func main() {
 	webhooks.Post("/meta", metaHandler.Receive)
 	webhooks.Get("/graminsta", gramInstaHandler.Verify)
 	webhooks.Post("/graminsta", gramInstaHandler.Receive)
-	api.Get("/metrics", metaHandler.Metrics)
+	// Operational metrics: internal callers only (this service is internet-facing).
+	api.Get("/metrics", handler.RequireInternalToken(cfg.NATS.InternalToken), metaHandler.Metrics)
 	api.Get("/health", func(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"status": "ok", "service": "webhook-service"})
 	})

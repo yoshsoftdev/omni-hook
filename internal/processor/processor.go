@@ -2,15 +2,22 @@ package processor
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
-	sharedevents "github.com/omnichannel/omni-chan-v2/shared/events"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/idempotency"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/metrics"
 	instagramnormalizer "github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/webhook/instagram/normalizer"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/webhook/meta/normalizer"
+	sharedevents "github.com/omnichannel/omni-chan-v2/shared/events"
 )
+
+// ErrPublishUnavailable means at least one valid event could not be handed to the
+// event bus. Callers must NOT acknowledge the webhook, so the provider redelivers it.
+// Already-published events of the same payload stay deduplicated by their keys.
+var ErrPublishUnavailable = errors.New("webhook event publish unavailable")
 
 type Processor struct {
 	idempotency    idempotency.Store
@@ -68,23 +75,33 @@ func (p *Processor) processWith(
 		return err
 	}
 
-	var published int64
+	var published, failed int64
 	for _, event := range events {
 		key := idempotencyKey(event)
+		marked := false
 		dup, err := p.idempotency.IsDuplicate(ctx, key, p.idempotencyTTL)
-		if err != nil {
-			p.metrics.IncPublishFailures()
-			_ = p.publisher.PublishDLQ(ctx, dlqCategory(event.Type), err.Error(), body, &event)
-			p.metrics.IncDLQPublished()
-			continue
-		}
-		if dup {
+		switch {
+		case err != nil:
+			// Dedup store unavailable: fail open and publish. Consumers are idempotent,
+			// and dropping a customer message is worse than a duplicate.
+			p.log.Warn("idempotency check failed; publishing without dedup",
+				"event_id", event.EventID, "event_type", event.Type, "error", err.Error())
+		case dup:
 			p.metrics.IncDuplicatesSuppressed()
 			continue
+		default:
+			marked = true
 		}
 
 		if err := p.publisher.PublishEvent(ctx, event); err != nil {
+			failed++
 			p.metrics.IncPublishFailures()
+			if marked {
+				// Un-mark so the provider's redelivery is not suppressed as a duplicate.
+				if relErr := p.idempotency.Release(ctx, key); relErr != nil {
+					p.log.Error("idempotency release failed", "event_id", event.EventID, "error", relErr.Error())
+				}
+			}
 			_ = p.publisher.PublishDLQ(ctx, dlqCategory(event.Type), err.Error(), body, &event)
 			p.metrics.IncDLQPublished()
 			p.log.Warn("publish failed",
@@ -108,5 +125,8 @@ func (p *Processor) processWith(
 
 	p.metrics.IncEventsPublished(published)
 	p.metrics.ObserveDuration(time.Since(start).Milliseconds())
+	if failed > 0 {
+		return fmt.Errorf("%w: %d of %d events", ErrPublishUnavailable, failed, len(events))
+	}
 	return nil
 }
