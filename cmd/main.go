@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/metrics"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/processor"
 	"github.com/omnichannel/omni-chan-v2/services/webhook-service/internal/publisher"
+	"github.com/omnichannel/omni-chan-v2/shared/observability"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -28,9 +30,11 @@ func main() {
 		panic(err)
 	}
 
-	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+	log := slog.New(observability.WrapLogHandler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
-	}))
+	})))
+	shutdownTracing := observability.SetupTracing(ctx, "webhook-service", log)
+	defer func() { _ = shutdownTracing(context.Background()) }()
 
 	nc, err := publisher.Connect(cfg.NATS.URL)
 	if err != nil {
@@ -43,6 +47,15 @@ func main() {
 	if err != nil {
 		log.Error("nats publisher init failed", "error", err)
 		os.Exit(1)
+	}
+
+	readiness := map[string]observability.Check{
+		"nats": func(context.Context) error {
+			if !nc.IsConnected() {
+				return errors.New("nats disconnected")
+			}
+			return nil
+		},
 	}
 
 	var store idempotency.Store
@@ -58,12 +71,16 @@ func main() {
 			store = idempotency.NewMemoryStore()
 		} else {
 			store = idempotency.NewRedisStore(rdb)
+			readiness["redis"] = func(ctx context.Context) error { return rdb.Ping(ctx).Err() }
 		}
 	} else {
 		store = idempotency.NewMemoryStore()
 	}
 
 	m := metrics.New()
+	reg := observability.NewRegistry()
+	reg.MustRegister(observability.NewSnapshotCollector("omni", m.Values))
+	observability.Serve(ctx, observability.MetricsAddr("127.0.0.1:9104"), reg, readiness, log)
 	proc := processor.New(store, pub, m, cfg.Redis.IdempotencyTTL, log)
 	metaHandler := handler.NewMetaHandler(cfg.Meta.VerifyToken, cfg.Meta.AppSecret, cfg.Debug.Enabled, proc, m, log)
 	gramInstaHandler := handler.NewGramInstaHandler(cfg.Instagram.VerifyToken, cfg.Instagram.AppSecret, cfg.Debug.Enabled, proc, m, log)
@@ -77,6 +94,7 @@ func main() {
 	})
 	app.Use(recover.New())
 	app.Use(requestid.New())
+	app.Use(observability.FiberMiddleware(observability.FiberOptions{Metrics: observability.NewHTTPMetrics(reg), Log: log}))
 
 	api := app.Group("/api/v1")
 	webhooks := api.Group("/webhooks")

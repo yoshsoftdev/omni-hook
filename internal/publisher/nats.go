@@ -11,6 +11,7 @@ import (
 	sharedconfig "github.com/omnichannel/omni-chan-v2/shared/config"
 	sharedevents "github.com/omnichannel/omni-chan-v2/shared/events"
 	sharednats "github.com/omnichannel/omni-chan-v2/shared/nats"
+	"github.com/omnichannel/omni-chan-v2/shared/observability"
 )
 
 type Publisher struct {
@@ -80,6 +81,7 @@ func (p *Publisher) publish(ctx context.Context, subject string, event sharedeve
 	if p.internalToken != "" {
 		msg.Header.Set("X-Internal-Token", p.internalToken)
 	}
+	observability.Inject(ctx, msg.Header)
 	if event.EventID != "" {
 		// Server-side dedup: a retry of a publish that actually landed is dropped.
 		msg.Header.Set(nats.MsgIdHdr, event.EventID)
